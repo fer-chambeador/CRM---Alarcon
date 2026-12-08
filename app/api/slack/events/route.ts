@@ -186,7 +186,10 @@ export async function POST(req: NextRequest) {
 
     // ── Compañia creada → solo insertar si tiene todos los campos ──
     if (parsed.tipo_evento === 'empresa_creada') {
-      if (!parsed.telefono || !parsed.puesto || !parsed.canal_adquisicion || !parsed.empresa) {
+      // FIX 8-dic-2026 (Fer): antes se exigían tel + puesto + canal + empresa y se perdían
+      // los registros que no llenaban el canal de adquisición (nunca entraban al CRM).
+      // Ahora basta con correo + (teléfono o empresa); lo que falte se llena después.
+      if (!parsed.telefono && !parsed.empresa) {
         const missing = [
           !parsed.telefono && 'tel',
           !parsed.puesto && 'puesto',
