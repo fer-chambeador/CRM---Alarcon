@@ -1,0 +1,21 @@
+name: Sync leads de la plataforma
+
+# Fuente de leads #3: cuentas nuevas de panel.chambas.ai → CRM (cada 10 min).
+# El endpoint es idempotente y solo regresa conteos.
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+    inputs:
+      dias:
+        description: 'Días hacia atrás a sincronizar'
+        default: '2'
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Llamar al CRM
+        run: |
+          curl -fsS --max-time 90 "https://crm-alarcon-production.up.railway.app/api/cron/sync-plataforma?dias=${{ github.event.inputs.dias || '2' }}"
