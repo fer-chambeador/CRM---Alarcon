@@ -50,6 +50,20 @@ type Registro = {
 
 const last10 = (v: unknown) => String(v ?? '').replace(/\D/g, '').slice(-10)
 
+const palabras = (v: unknown) =>
+  String(v ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+    .replace(/[^a-z ]/g, ' ').split(/\s+/).filter(Boolean)
+
+const NEGOCIO = /\b(sa|cv|sc|grupo|ingenieria|restaurante|rest|tacos|taqueria|cafe|cafeteria|pizza|sushi|bar|hotel|farmacia|tienda|abarrotes|servicios|soluciones|consultores|clinica|dental|spa|salon|estetica|lavanderia|transportes?|logistica|seguridad|inmobiliaria|tecnocasa|comercializadora|distribuidora|fries|burger|cocina|panaderia|pasteleria|taller|constructora)\b/
+
+/** true si la "empresa" es solo el nombre de la persona (todas sus palabras están en el nombre). */
+function empresaEsPersona(empresa: string | null, nombre: string | null): boolean {
+  const e = palabras(empresa), n = palabras(nombre)
+  if (!e.length || !n.length) return false
+  if (e.length === 1 && n.length > 1 && e[0].length <= 3) return false // siglas tipo "SPM"
+  return e.every(w => n.includes(w)) && n.length >= e.length && e.length <= 4 && !NEGOCIO.test(e.join(' '))
+}
+
 export async function GET(req: NextRequest) {
   const dbUrl = process.env.PLATAFORMA_DATABASE_URL
   if (!dbUrl) return NextResponse.json({ ok: false, error: 'not_configured', detalle: 'Falta PLATAFORMA_DATABASE_URL en Railway' }, { status: 503 })
@@ -66,9 +80,12 @@ export async function GET(req: NextRequest) {
   const supabase = createServiceClient()
   let creados = 0, actualizados = 0, sin_cambios = 0, errores = 0
 
+  let descartados = 0
   for (const reg of registros) {
     const email = String(reg.email || '').toLowerCase().trim()
     if (!email) continue
+    // Reglas de Fer (8-dic-2026): sin teléfono → fuera; empresa = nombre de la persona → fuera (no es empresa real)
+    if (last10(reg.telefono).length < 10 || (!reg.pago && empresaEsPersona(reg.empresa, reg.nombre))) { descartados++; continue }
     const telefono = reg.telefono ? (normalizeMexicanPhone(reg.telefono) || reg.telefono) : null
     const tel10 = last10(reg.telefono)
     const puesto = reg.puesto ? normalizePuesto(reg.puesto) : null
@@ -117,6 +134,6 @@ export async function GET(req: NextRequest) {
     })
   }
 
-  console.log(`[sync-plataforma] dias=${dias} recibidos=${registros.length} creados=${creados} actualizados=${actualizados} errores=${errores}`)
-  return NextResponse.json({ ok: true, dias, recibidos: registros.length, creados, actualizados, sin_cambios, errores })
+  console.log(`[sync-plataforma] dias=${dias} recibidos=${registros.length} descartados=${descartados} creados=${creados} actualizados=${actualizados} errores=${errores}`)
+  return NextResponse.json({ ok: true, dias, recibidos: registros.length, descartados, creados, actualizados, sin_cambios, errores })
 }
