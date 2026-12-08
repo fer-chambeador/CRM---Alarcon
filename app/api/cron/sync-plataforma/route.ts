@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase'
 import { normalizeMexicanPhone } from '@/lib/phoneNormalize'
 import { normalizePuesto } from '@/lib/vambeNormalize'
+import { neon } from '@neondatabase/serverless'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 60
@@ -10,8 +11,8 @@ export const maxDuration = 60
  * GET /api/cron/sync-plataforma?dias=2
  *
  * Fuente de leads #3 (Fer, 8-dic-2026): cuentas de empresa que se registran en
- * panel.chambas.ai. Se leen de la BD de ChambasAI (la misma que expone el MCP
- * de Chambas) a través de la Fuente de Verdad: /api/registros-plataforma.
+ * panel.chambas.ai. El CRM lee DIRECTO la BD de ChambasAI (la misma del MCP de
+ * Chambas), solo lectura. No depende de la Fuente de Verdad ni de Vercel.
  *
  * - Cuenta nueva (sin lead con ese correo ni ese teléfono) → lead con
  *   canal_adquisicion = 'Plataforma'. Si ya pagó una vacante entra como 'convertido'.
@@ -19,9 +20,23 @@ export const maxDuration = 60
  * - Idempotente: correrlo N veces no duplica. Solo regresa conteos (sin datos personales).
  *
  * Lo dispara cada 10 min el workflow .github/workflows/sync-plataforma.yml.
- * Requiere PLATAFORMA_SYNC_KEY (la misma en Railway y en Vercel/Fuente de Verdad).
+ * Requiere en Railway: PLATAFORMA_DATABASE_URL (connection string de la BD de la
+ * plataforma; idealmente un usuario de solo lectura).
  */
-const FV = process.env.FUENTE_VERDAD_URL || 'https://chambas-customers.vercel.app'
+const Q = `
+SELECT lower(btrim(u.email)) email, u.name nombre, u.phone telefono, u.created_at creado_en,
+  (SELECT c.name FROM company c WHERE c."userId"=u.id AND c.deleted_at IS NULL ORDER BY c.created_at DESC LIMIT 1) empresa,
+  (SELECT jp.name FROM vacancy v JOIN "user" t ON t.id=v."userId" JOIN job_position jp ON jp.id=v."jobPositionId"
+     WHERE COALESCE(t."adminId",t.id)=u.id AND v.deleted_at IS NULL ORDER BY v.created_at LIMIT 1) puesto,
+  (EXISTS (SELECT 1 FROM vacancy_payment p JOIN "user" t ON t.id=p.user_id
+             WHERE COALESCE(t."adminId",t.id)=u.id AND p.deleted_at IS NULL AND p.paid_at IS NOT NULL
+               AND p.status IN ('paid','active','expired','cancelled'))
+   OR EXISTS (SELECT 1 FROM subscription_credit_accounts s WHERE s.owner_user_id=u.id AND s.stripe_subscription_id IS NOT NULL)) pago
+FROM "user" u
+WHERE u.deleted_at IS NULL AND (u."adminId" IS NULL OR u."adminId"=u.id)
+  AND u.created_at > now() - make_interval(days => $1::int)
+  AND u.email NOT ILIKE '%@chambas.ai'
+ORDER BY u.created_at`
 
 type Registro = {
   email: string
@@ -36,18 +51,16 @@ type Registro = {
 const last10 = (v: unknown) => String(v ?? '').replace(/\D/g, '').slice(-10)
 
 export async function GET(req: NextRequest) {
-  const key = process.env.PLATAFORMA_SYNC_KEY
-  if (!key) return NextResponse.json({ ok: false, error: 'not_configured', detalle: 'Falta PLATAFORMA_SYNC_KEY' }, { status: 503 })
+  const dbUrl = process.env.PLATAFORMA_DATABASE_URL
+  if (!dbUrl) return NextResponse.json({ ok: false, error: 'not_configured', detalle: 'Falta PLATAFORMA_DATABASE_URL en Railway' }, { status: 503 })
 
   const dias = Math.min(Math.max(Number(new URL(req.url).searchParams.get('dias')) || 2, 1), 60)
   let registros: Registro[] = []
   try {
-    const r = await fetch(`${FV}/api/registros-plataforma?dias=${dias}`, { headers: { 'x-sync-key': key }, cache: 'no-store' })
-    if (!r.ok) return NextResponse.json({ ok: false, error: 'fv_error', status: r.status }, { status: 502 })
-    const j = await r.json() as { registros?: Registro[] }
-    registros = j.registros || []
+    const sql = neon(dbUrl)
+    registros = (await sql(Q, [dias])) as unknown as Registro[]
   } catch (e) {
-    return NextResponse.json({ ok: false, error: 'fv_unreachable', detalle: String(e) }, { status: 502 })
+    return NextResponse.json({ ok: false, error: 'db_error', detalle: String((e as Error)?.message || e) }, { status: 502 })
   }
 
   const supabase = createServiceClient()
